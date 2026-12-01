@@ -1759,7 +1759,9 @@ async function observeWindowSnapshot(page, { handle, selector = CHALLENGE_SELECT
 const LISTING_SCHEMA_VERSION = 1;
 const LISTING_ROOT_KEYS = new Set(['p', 'pc']);
 const LISTING_ITEM_REQUIRED = ['iu', 'hu', 'lc', 'cc', 'pd', 'c', 'id', 'co'];
-const LISTING_ITEM_OPTIONAL = new Set(['vu', 'vhu', 'vc', 'om']);
+// 2026-12-01: `pu` is the live renderer's optional preview image (app.62.js St(...,o.pu) only feeds
+// the <img> thumbnail, never the data-src/download identity). Admitted as a bounded optional string.
+const LISTING_ITEM_OPTIONAL = new Set(['vu', 'vhu', 'vc', 'om', 'pu']);
 const LISTING_DECODER_LIMITS = { maxRecords: 512, maxChildren: 64, maxTuples: 4096, maxStringLength: 8192, maxTextLength: 4194304 };
 // Code-point reversal, so a locator is reversed exactly as the page's own renderer reverses it.
 function reverseLocator(value) { return [...value].reverse().join(''); }
@@ -1805,6 +1807,10 @@ function decodeListingResponse(text, limits = {}) {
       const value = item[key];
       if (typeof value !== 'string') { probeFields = { where: isChild ? 'child' : 'item', keys: keyInfo(item), bad: key }; return 'unknown-listing-field'; }
       if (value.length > bound.maxStringLength) return 'listing-exceeds-decoder-bound';
+    }
+    if (Object.prototype.hasOwnProperty.call(item, 'pu')) {
+      if (typeof item.pu !== 'string') { probeFields = { where: isChild ? 'child' : 'item', keys: keyInfo(item), bad: 'pu' }; return 'unknown-listing-field'; }
+      if (item.pu.length > bound.maxStringLength) return 'listing-exceeds-decoder-bound';
     }
     if (Object.prototype.hasOwnProperty.call(item, 'vc')) {
       if (typeof item.vc !== 'string') { probeFields = { where: isChild ? 'child' : 'item', keys: keyInfo(item), bad: 'vc' }; return 'unknown-listing-field'; }
