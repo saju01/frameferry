@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.2 - 2026-12-01
+
+### Fixed
+
+- Listing response contract (`decodeListingResponse` in `src/index.js`): accept the optional `pu`
+  string on `/api/posts` root and carousel child items. The live renderer (`app.62.js`) passes `pu`
+  only to the `<img>` preview thumbnail; it never feeds the media identity or date tuple, so the
+  tuple is unchanged. Present `pu` must be a bounded string; anything else is still refused.
+- Regression tests: `test/listing-pu-optional-2026-12-01.test.js` (type, length, negative controls).
+
 ## 0.4.1 - 2026-10-19
 
 ### Fixed
