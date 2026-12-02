@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.3 - 2026-12-02
+
+### Fixed
+
+- Listing response contract: accept an optional root-level boolean `x` on `/api/posts`
+  (observed 2026-12-02 on all handles). The renderer reads it only in its stories-notes check,
+  so it feeds no tuple field. Present non-boolean `x` is still refused.
+- Regression tests: `test/listing-root-x-2026-12-02.test.js`.
+
 ## 0.4.2 - 2026-12-01
 
 ### Fixed

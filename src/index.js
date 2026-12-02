@@ -10,7 +10,7 @@ const { performance } = require('node:perf_hooks');
 const { ZipWriter, ZIP32_MAX } = require('./zip.js');
 const discovery = require('./discovery.js');
 
-const VERSION = '0.4.2';
+const VERSION = '0.4.3';
 const PROVIDER_ORIGIN = 'https://instacognito.com';
 const PROVIDER_PHOTO_URL = PROVIDER_ORIGIN + '/en/photo';
 const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
@@ -1757,7 +1757,10 @@ async function observeWindowSnapshot(page, { handle, selector = CHALLENGE_SELECT
 // licence to certify whichever subset happened to be recognizable, which is exactly how a
 // schema-free scanner promotes one familiar fragment to proof of a complete listing.
 const LISTING_SCHEMA_VERSION = 1;
-const LISTING_ROOT_KEYS = new Set(['p', 'pc']);
+// 2026-12-02: `x` is a root-level boolean on the live /api/posts body. The live renderer (app.62.js)
+// reads it only inside its stories-notes check (O.storiesNotes ... e?.x), never on the posts path, so it
+// is admitted as an optional boolean that feeds no tuple field.
+const LISTING_ROOT_KEYS = new Set(['p', 'pc', 'x']);
 const LISTING_ITEM_REQUIRED = ['iu', 'hu', 'lc', 'cc', 'pd', 'c', 'id', 'co'];
 // 2026-12-01: `pu` is the live renderer's optional preview image (app.62.js St(...,o.pu) only feeds
 // the <img> thumbnail, never the data-src/download identity). Admitted as a bounded optional string.
@@ -1784,6 +1787,8 @@ function decodeListingResponse(text, limits = {}) {
   if (!Array.isArray(root.p)) return fail('unknown-listing-representation');
   // `pc` is the opaque continuation cursor. It is not listing data and never becomes a tuple.
   if (Object.prototype.hasOwnProperty.call(root, 'pc') && typeof root.pc !== 'string') return fail('unknown-listing-field');
+  // `x` is an optional boolean flag. Present but non-boolean is refused, so a type drift cannot pass silently.
+  if (Object.prototype.hasOwnProperty.call(root, 'x') && typeof root.x !== 'boolean') { probeFields = { where: 'root', keys: keyInfo(root), bad: 'x' }; return fail('unknown-listing-field'); }
   if (root.p.length > bound.maxRecords) return fail('listing-exceeds-decoder-bound');
   const tuples = [];
   let children = 0;
