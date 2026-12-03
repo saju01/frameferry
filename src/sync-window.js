@@ -91,7 +91,11 @@ function typedEstimateDate(raw,observedAt,timeZone,label){
 function select(raw,observedAt,options){
  if(!raw.length)throw new F.ArchiveError('EMPTY_WINDOW','no visible post cards; not nothing-new');
  const indexed=F.normalizeItems(raw.map(x=>({...x,observedAt})),{category:'posts',mediaTypes:['image','video']}).items;
- if(indexed.length!==raw.length)throw new F.ArchiveError('AMBIGUOUS_WINDOW','normalization changed visible card count; refusing silent drops');
+ // 2026-12-03: exact duplicate visible cards (same shortcode, href, mediaType, dateRaw) are dropped by
+// normalizeItems by design. Compare against the count of DISTINCT raw cards so a repeated card in a
+// window is not mistaken for a silent drop. Any other mismatch is still refused.
+const distinctRaw=new Set(raw.map(x=>JSON.stringify([x.shortcode||null,x.href||null,x.mediaType??x.type??null,x.dateRaw||x.dateText||null]))).size;
+if(indexed.length!==distinctRaw)throw new F.ArchiveError('AMBIGUOUS_WINDOW','normalization changed visible card count; refusing silent drops');
  return indexed.map(item=>{
   if(!item.shortcode||!item.stableId||!item.href)throw new F.ArchiveError('BAD_ITEM','visible post lacks bound identity or media URL');
   F.validateProviderMediaUrl(item.href);

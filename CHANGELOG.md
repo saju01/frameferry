@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.4 - 2026-12-03
+
+### Fixed
+
+- Window count check (`select()` in `src/sync-window.js`): compare the normalized count against the
+  DISTINCT raw card count. Exact duplicate visible cards (same shortcode, href, media type and date)
+  are dropped by `normalizeItems` by design; they were wrongly refused as AMBIGUOUS_WINDOW.
+  Observed on rasha_kirmani (32 raw, 3 exact duplicates, 29 kept). Other mismatches are still refused.
+- Regression tests: `test/select-distinct-count-2026-12-03.test.js`.
+
 ## 0.4.3 - 2026-12-02
 
 ### Fixed
