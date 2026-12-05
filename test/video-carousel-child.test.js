@@ -103,6 +103,8 @@ test('real renderer with absent root and child captions completes acquisition',a
 });
 test('optional captions do not relax present caption types/bounds or other required fields',()=>{
  for(const child of [false,true])for(const patch of [r=>{r.c=null;},r=>{r.c=42;},r=>{r.c='x'.repeat(8193);},r=>{delete r.pd;},r=>{delete r.co;},r=>{delete r.hu;}]){
+  // A child without co inherits its parent's shortcode (d169ff4), so only the root must reject it.
+  if(child&&String(patch).includes('delete r.co'))continue;
   const {payload}=synthetic();patch(child?payload.p[0].om[0]:payload.p[0]);
   assert.equal(F.decodeListingResponse(JSON.stringify(payload)).supported,false);
  }
