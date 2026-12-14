@@ -10,7 +10,7 @@ const { performance } = require('node:perf_hooks');
 const { ZipWriter, ZIP32_MAX } = require('./zip.js');
 const discovery = require('./discovery.js');
 
-const VERSION = '0.4.1';
+const VERSION = '0.4.4';
 const PROVIDER_ORIGIN = 'https://instacognito.com';
 const PROVIDER_PHOTO_URL = PROVIDER_ORIGIN + '/en/photo';
 const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
@@ -1757,12 +1757,36 @@ async function observeWindowSnapshot(page, { handle, selector = CHALLENGE_SELECT
 // licence to certify whichever subset happened to be recognizable, which is exactly how a
 // schema-free scanner promotes one familiar fragment to proof of a complete listing.
 const LISTING_SCHEMA_VERSION = 1;
-const LISTING_ROOT_KEYS = new Set(['p', 'pc']);
+// 2026-12-02: `x` is a root-level boolean on the live /api/posts body. The live renderer (app.62.js)
+// reads it only inside its stories-notes check (O.storiesNotes ... e?.x), never on the posts path, so it
+// is admitted as an optional boolean that feeds no tuple field.
+const LISTING_ROOT_KEYS = new Set(['p', 'pc', 'x']);
 const LISTING_ITEM_REQUIRED = ['iu', 'hu', 'lc', 'cc', 'pd', 'c', 'id', 'co'];
-const LISTING_ITEM_OPTIONAL = new Set(['vu', 'vhu', 'vc', 'om']);
-const LISTING_DECODER_LIMITS = { maxRecords: 512, maxChildren: 64, maxTuples: 4096, maxStringLength: 8192, maxTextLength: 4194304 };
+// 2026-12-01: `pu` is the live renderer's optional preview image (app.62.js St(...,o.pu) only feeds
+// the <img> thumbnail, never the data-src/download identity). Admitted as a bounded optional string.
+const LISTING_ITEM_OPTIONAL = new Set(['vu', 'vhu', 'vc', 'om', 'pu', 'tu']);
+const LISTING_DECODER_LIMITS = { maxRecords: 512, maxChildren: 64, maxTuples: 4096, maxStringLength: 8192, maxTextLength: 4194304, maxTagged: 64 };
 // Code-point reversal, so a locator is reversed exactly as the page's own renderer reverses it.
 function reverseLocator(value) { return [...value].reverse().join(''); }
+// 2026-12-14: optional `tu` on /api/posts ROOT items (observed on every handle, 1..15 records, never on a
+// carousel child). It is the tagged-users list: the live renderer (`app.75.js`) reads it only to build the
+// "people tagged in this post" popover and never for the media link, shortcode or date, so no tuple field
+// changes. Anything outside the observed shape is still refused: a bounded array of plain objects whose
+// keys are id/u/pp (bounded strings, required), an optional bounded string `fn` (absent on some users) and an optional boolean `iv`.
+const LISTING_TAGGED_KEYS = new Set(['id', 'u', 'fn', 'pp', 'iv']);
+function validTaggedUsers(tu, bound) {
+  if (!Array.isArray(tu) || tu.length > bound.maxTagged) return false;
+  for (const rec of tu) {
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return false;
+    for (const key of Object.keys(rec)) if (!LISTING_TAGGED_KEYS.has(key)) return false;
+    for (const key of ['id', 'u', 'pp']) {
+      if (typeof rec[key] !== 'string' || rec[key].length > bound.maxStringLength) return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(rec, 'fn') && (typeof rec.fn !== 'string' || rec.fn.length > bound.maxStringLength)) return false;
+    if (Object.prototype.hasOwnProperty.call(rec, 'iv') && typeof rec.iv !== 'boolean') return false;
+  }
+  return true;
+}
 function decodeListingResponse(text, limits = {}) {
   const bound = { ...LISTING_DECODER_LIMITS, ...limits };
   // Diagnostics for an unsupported grammar: at most 8 key NAMES (short, [A-Za-z0-9_]) with the JS type of
@@ -1782,6 +1806,8 @@ function decodeListingResponse(text, limits = {}) {
   if (!Array.isArray(root.p)) return fail('unknown-listing-representation');
   // `pc` is the opaque continuation cursor. It is not listing data and never becomes a tuple.
   if (Object.prototype.hasOwnProperty.call(root, 'pc') && typeof root.pc !== 'string') return fail('unknown-listing-field');
+  // `x` is an optional boolean flag. Present but non-boolean is refused, so a type drift cannot pass silently.
+  if (Object.prototype.hasOwnProperty.call(root, 'x') && typeof root.x !== 'boolean') { probeFields = { where: 'root', keys: keyInfo(root), bad: 'x' }; return fail('unknown-listing-field'); }
   if (root.p.length > bound.maxRecords) return fail('listing-exceeds-decoder-bound');
   const tuples = [];
   let children = 0;
@@ -1806,9 +1832,16 @@ function decodeListingResponse(text, limits = {}) {
       if (typeof value !== 'string') { probeFields = { where: isChild ? 'child' : 'item', keys: keyInfo(item), bad: key }; return 'unknown-listing-field'; }
       if (value.length > bound.maxStringLength) return 'listing-exceeds-decoder-bound';
     }
+    if (Object.prototype.hasOwnProperty.call(item, 'pu')) {
+      if (typeof item.pu !== 'string') { probeFields = { where: isChild ? 'child' : 'item', keys: keyInfo(item), bad: 'pu' }; return 'unknown-listing-field'; }
+      if (item.pu.length > bound.maxStringLength) return 'listing-exceeds-decoder-bound';
+    }
     if (Object.prototype.hasOwnProperty.call(item, 'vc')) {
       if (typeof item.vc !== 'string') { probeFields = { where: isChild ? 'child' : 'item', keys: keyInfo(item), bad: 'vc' }; return 'unknown-listing-field'; }
       if (item.vc.length > bound.maxStringLength) return 'listing-exceeds-decoder-bound';
+    }
+    if (Object.prototype.hasOwnProperty.call(item, 'tu') && (isChild || !validTaggedUsers(item.tu, bound))) {
+      probeFields = { where: isChild ? 'child' : 'item', keys: keyInfo(item), bad: 'tu' }; return 'unknown-listing-field';
     }
     const hasVu = Object.prototype.hasOwnProperty.call(item, 'vu');
     const hasVhu = Object.prototype.hasOwnProperty.call(item, 'vhu');

@@ -10,7 +10,32 @@ async function boundedBrowserCleanup(task){
 }
 // A private CDP remote object in an isolated world: no page-world fetch, binding,
 // Response overrides, cookie/header export or whole-response serialization.
-async function browserMediaFetch(page,budget,url,{signal}={}){
+// Real cause of an in-page exception, bounded; URLs/tokens/cookies are redacted.
+function describeCause(r){
+ const d=r&&r.exceptionDetails;if(!d)return '';
+ const raw=[d.text,d.exception&&(d.exception.description||d.exception.value)].filter(Boolean).join(' | ');
+ return String(raw).replace(/https?:\/\/\S+/gi,'<url>').replace(/(cookie|token|sessionid|authorization)[=:]\s*\S+/gi,'$1=<redacted>').replace(/\s+/g,' ').slice(0,300);
+}
+const TRANSIENT_RETRIES=2,TRANSIENT_BACKOFF_MS=[250,1000];
+async function browserMediaFetch(page,budget,url,opts={}){
+ let last;
+ for(let attempt=0;attempt<=TRANSIENT_RETRIES;attempt++){
+  try{return await browserMediaFetchOnce(page,budget,url,opts,attempt===TRANSIENT_RETRIES);}
+  catch(e){
+   last=e;
+   // Retry ONLY a classified transient in-page fetch failure for this one item; the
+   // job-wide stop was deliberately not latched for it. Anything else rethrows as before.
+   if(!(e&&e.details&&e.details.transient)||attempt===TRANSIENT_RETRIES)break;
+   process.stderr.write('frameferry: transient browser media failure, retry '+(attempt+1)+'/'+TRANSIENT_RETRIES+': '+e.details.cause+'\n');
+   try{budget.assert();opts.signal?.throwIfAborted();}catch(x){throw x;}
+   await new Promise(r=>setTimeout(r,TRANSIENT_BACKOFF_MS[attempt]));
+   budget.assert();opts.signal?.throwIfAborted();
+  }
+ }
+ if(last&&last.details&&last.details.cause)process.stderr.write('frameferry: BROWSER_TRANSPORT cause: '+last.details.cause+'\n');
+ throw last;
+}
+async function browserMediaFetchOnce(page,budget,url,{signal}={},finalAttempt=true){
  signal=AbortSignal.any([signal,budget.signal].filter(Boolean));
  validateProviderMediaUrl(url);budget.assert();signal?.throwIfAborted();
  if(new URL(page.url()).origin!==PROVIDER_ORIGIN)throw new ArchiveError('BROWSER_TRANSPORT','media requires the discovery origin');
@@ -28,17 +53,18 @@ async function browserMediaFetch(page,budget,url,{signal}={}){
    assertActive();return result;
   }finally{signal.removeEventListener('abort',abort);}
  };
- const call=async(functionDeclaration,args=[],returnByValue=true)=>{
+ const call=async(functionDeclaration,args=[],returnByValue=true,transient=false)=>{
   const r=await cdp.send('Runtime.callFunctionOn',{objectId,functionDeclaration,arguments:args.map(value=>({value})),awaitPromise:true,returnByValue});
-  if(r.exceptionDetails)throw new ArchiveError('BROWSER_TRANSPORT','browser media operation failed');
+  if(r.exceptionDetails){const cause=describeCause(r);throw new ArchiveError('BROWSER_TRANSPORT','browser media operation failed',{cause,...(transient?{transient:true}:{})});}
   return r.result.value;
  };
  const boundedCleanup=boundedBrowserCleanup;
  const close=reason=>{
   if(reason instanceof Error){
    let stopped=false;try{budget.assert();}catch(e){stopped=true;}
-   // EMPTY_MEDIA is item-local (positively classified in downloadOne): close this reader, but never latch the job-wide stop.
-   if(!stopped&&reason.code!=='EMPTY_MEDIA')budget.fail(reason.code||'BROWSER_TRANSPORT','browser media acquisition failed',reason.code==='BAD_SIGNATURE'?reason.details:undefined);
+   // EMPTY_MEDIA and TOO_LARGE are item-local (positively classified in downloadOne): close this reader, but never latch the job-wide stop.
+   const deferTransient=reason.details&&reason.details.transient&&!finalAttempt;
+   if(!stopped&&reason.code!=='EMPTY_MEDIA'&&reason.code!=='TOO_LARGE'&&!deferTransient)budget.fail(reason.code||'BROWSER_TRANSPORT','browser media acquisition failed',reason.code==='BAD_SIGNATURE'?reason.details:reason.details&&reason.details.cause?{cause:reason.details.cause}:undefined);
   }
   return closing||=(async()=>{
   try{
@@ -76,9 +102,9 @@ async function browserMediaFetch(page,budget,url,{signal}={}){
   const {frameTree}=await active(cdp.send('Page.getFrameTree'));
   const {executionContextId}=await active(cdp.send('Page.createIsolatedWorld',{frameId:frameTree.frame.id,worldName:'frameferry-media'}));
   const r=await active(cdp.send('Runtime.evaluate',{contextId:executionContextId,expression:'({controller:new AbortController(),reader:null})',returnByValue:false}),late=>late.result?.objectId?boundedCleanup(cdp.send('Runtime.releaseObject',{objectId:late.result.objectId})):undefined);
-  if(r.exceptionDetails||!r.result.objectId)throw new ArchiveError('BROWSER_TRANSPORT','cannot create browser media reader');
+  if(r.exceptionDetails||!r.result.objectId)throw new ArchiveError('BROWSER_TRANSPORT','cannot create browser media reader',{cause:describeCause(r)});
   objectId=r.result.objectId;setupComplete=true;assertActive();
-  const meta=await active(call(`async function(url){const r=await fetch(url,{credentials:'same-origin',redirect:'manual',signal:this.controller.signal});this.reader=r.body?r.body.getReader({mode:'byob'}):null;return {status:r.status,type:r.type,headers:{'content-type':r.headers.get('content-type'),'content-length':r.headers.get('content-length'),'retry-after':r.headers.get('retry-after')}};}`,[url]));
+  const meta=await active(call(`async function(url){const r=await fetch(url,{credentials:'same-origin',redirect:'manual',signal:this.controller.signal});this.reader=r.body?r.body.getReader({mode:'byob'}):null;return {status:r.status,type:r.type,headers:{'content-type':r.headers.get('content-type'),'content-length':r.headers.get('content-length'),'retry-after':r.headers.get('retry-after')}};}`,[url],true,true));
   budget.inspect(meta.status,meta.headers,url);
   if(meta.type==='opaqueredirect'||meta.status===0)throw new ArchiveError('BROWSER_REDIRECT','browser media redirects are unsupported; no hop followed');
   if(String(meta.headers['content-type']).toLowerCase().includes('text/html'))throw budget.deny('DENIED_CONTENT_WALL');

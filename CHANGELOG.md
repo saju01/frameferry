@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.4.5 - 2026-12-14
+
+### Fixed
+
+- Listing response contract (`decodeListingResponse` in `src/index.js`): accept the optional tagged-users
+  list `tu` on `/api/posts` ROOT items (observed 2026-12-14 on every handle: a list of 1..15 records
+  `{id,u,pp[,fn][,iv]}`, never on carousel children). The live renderer (`app.75.js`) reads it only for the
+  "people tagged" popover, never for the media link, shortcode or date, so the tuple is unchanged. A
+  present `tu` must be a bounded array (<= 64) of plain objects with the keys id/u/pp (bounded
+  strings), an optional bounded string `fn` (absent on some users) and an optional boolean `iv`; `tu` on a carousel child or any other shape is still refused.
+- Regression tests: `test/listing-tu-tagged-2026-12-14.test.js`.
+
+## 0.4.4 - 2026-12-03
+
+### Fixed
+
+- Window count check (`select()` in `src/sync-window.js`): compare the normalized count against the
+  DISTINCT raw card count. Exact duplicate visible cards (same shortcode, href, media type and date)
+  are dropped by `normalizeItems` by design; they were wrongly refused as AMBIGUOUS_WINDOW.
+  Observed on rasha_kirmani (32 raw, 3 exact duplicates, 29 kept). Other mismatches are still refused.
+- Regression tests: `test/select-distinct-count-2026-12-03.test.js`.
+
+## 0.4.3 - 2026-12-02
+
+### Fixed
+
+- Listing response contract: accept an optional root-level boolean `x` on `/api/posts`
+  (observed 2026-12-02 on all handles). The renderer reads it only in its stories-notes check,
+  so it feeds no tuple field. Present non-boolean `x` is still refused.
+- Regression tests: `test/listing-root-x-2026-12-02.test.js`.
+
+## 0.4.2 - 2026-12-01
+
+### Fixed
+
+- Listing response contract (`decodeListingResponse` in `src/index.js`): accept the optional `pu`
+  string on `/api/posts` root and carousel child items. The live renderer (`app.62.js`) passes `pu`
+  only to the `<img>` preview thumbnail; it never feeds the media identity or date tuple, so the
+  tuple is unchanged. Present `pu` must be a bounded string; anything else is still refused.
+- Regression tests: `test/listing-pu-optional-2026-12-01.test.js` (type, length, negative controls).
+
 ## 0.4.1 - 2026-10-19
 
 ### Fixed

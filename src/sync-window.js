@@ -91,7 +91,11 @@ function typedEstimateDate(raw,observedAt,timeZone,label){
 function select(raw,observedAt,options){
  if(!raw.length)throw new F.ArchiveError('EMPTY_WINDOW','no visible post cards; not nothing-new');
  const indexed=F.normalizeItems(raw.map(x=>({...x,observedAt})),{category:'posts',mediaTypes:['image','video']}).items;
- if(indexed.length!==raw.length)throw new F.ArchiveError('AMBIGUOUS_WINDOW','normalization changed visible card count; refusing silent drops');
+ // 2026-12-03: exact duplicate visible cards (same shortcode, href, mediaType, dateRaw) are dropped by
+// normalizeItems by design. Compare against the count of DISTINCT raw cards so a repeated card in a
+// window is not mistaken for a silent drop. Any other mismatch is still refused.
+const distinctRaw=new Set(raw.map(x=>JSON.stringify([x.shortcode||null,x.href||null,x.mediaType??x.type??null,x.dateRaw||x.dateText||null]))).size;
+if(indexed.length!==distinctRaw)throw new F.ArchiveError('AMBIGUOUS_WINDOW','normalization changed visible card count; refusing silent drops');
  return indexed.map(item=>{
   if(!item.shortcode||!item.stableId||!item.href)throw new F.ArchiveError('BAD_ITEM','visible post lacks bound identity or media URL');
   F.validateProviderMediaUrl(item.href);
@@ -581,9 +585,19 @@ function watchAcquisitionRefusal(page,budget,deadline){
  // Keep watching during a delayed close; there is still only one sample, no queue.
  const stopAdmission=()=>{admitting=false;clearTimeout(timer);};
  page.once('close',stopAdmission);
+ // 2026-12-14: our own `finally` closes the page and only then stops this watcher. In a visible Chrome the close is
+ // slow and the watcher keeps polling during it, so a sample started during OUR close dies with Playwright's
+ // "Target page, context or browser has been closed". That error carries no refusal evidence and used to latch a
+ // global BROWSER_TRANSPORT stop, failing handles that had already succeeded. It is benign ONLY when all hold:
+ // our code started the teardown (set only by our own `finally`, immediately before page.close(); the page may still be
+ // mid-close, so page.isClosed() is not required) and the error is exactly that closed-target error.
+ // Every other failure, and the same error at any other time, still stops the run.
+ let tearingDown=false;
+ const closedByOurTeardown=e=>tearingDown&&/Target page, context or browser has been closed/.test(String(e&&e.message||e));
  const observationFailure=e=>{
   // Preserve an already authoritative stop (especially denial/file timeout).
   budget.assert();
+  if(closedByOurTeardown(e))return;
   throw budget.fail(e.code||'BROWSER_TRANSPORT','refusal observation failed');
  };
  const sample=()=>pending||=(async()=>{
@@ -606,6 +620,7 @@ function watchAcquisitionRefusal(page,budget,deadline){
  const poll=()=>{if(!admitting||page.isClosed())return;sample().catch(()=>{});};
  poll();
  return {
+  teardown(){tearingDown=true;},
   async check(signal){
    const abort=()=>budget.fail(signal.reason instanceof F.ArchiveError?signal.reason.code:'TIMEOUT','browser media acquisition aborted');
    signal?.addEventListener('abort',abort,{once:true});
@@ -641,7 +656,15 @@ async function acquireSelection(rows,paths,handle,runId,budget,options,totals){
   if(receipt&&receipt.providerMediaFingerprint===item.providerMediaFingerprint&&receiptAgreesWithObservation(receipt,item)&&await verifyStrictReceipt(paths,receipt,item.stableId,handle))reused=true;
   else {
    const remaining=options.maxBytes-totals.bytes;if(remaining<1)throw new F.ArchiveError('BYTE_LIMIT','incremental byte allowance exhausted');
-   const result=await (async()=>{try{return await F.downloadOne(item,paths,{handle,runId,signal:budget.signal,beforeCommit:options.beforeCommit,fetchImpl:options.fetchImpl||budget.fetch,stopOnDenial:true,dnsLookup:options.dnsLookup,maxBytes:Math.min(options.maxFileBytes,remaining),remainingMs:Math.min(30000,options.deadline-Date.now()),completedMap:{},acceptExistingReceipt:r=>canonicalReceiptMediaPath(paths,r)});}catch(e){if(e&&e.code==='EMPTY_MEDIA')e.details={...e.details,stableId:item.stableId,shortcode:item.shortcode};throw e;}})();
+   let result;try{result=await (async()=>{try{return await F.downloadOne(item,paths,{handle,runId,signal:budget.signal,beforeCommit:options.beforeCommit,fetchImpl:options.fetchImpl||budget.fetch,stopOnDenial:true,dnsLookup:options.dnsLookup,maxBytes:Math.min(options.maxFileBytes,remaining),remainingMs:Math.min(FILE_WINDOW_MS,options.deadline-Date.now()),completedMap:{},acceptExistingReceipt:r=>canonicalReceiptMediaPath(paths,r)});}catch(e){if(e&&e.code==='EMPTY_MEDIA')e.details={...e.details,stableId:item.stableId,shortcode:item.shortcode};throw e;}})();}catch(e){
+    // TOO_LARGE is a property of this one item. When the cap was the per-file cap (not the run allowance left), park the item
+    // with its identity for review and continue; no receipt or file exists for it, so it can never be recorded as stored.
+    if(e&&e.code==='TOO_LARGE'){
+     if(remaining<options.maxFileBytes)throw e;
+     if(!out.parked)Object.defineProperty(out,'parked',{value:[],enumerable:false});
+     out.parked.push({code:'TOO_LARGE',stableId:item.stableId,shortcode:item.shortcode,mediaType:item.mediaType,day:date&&typeof date.day==='string'?date.day:null,maxBytes:options.maxFileBytes,limitBytes:Math.min(options.maxFileBytes,remaining)});continue;
+    }
+    throw e;}
    if(result.conflict)throw new F.ArchiveError('IDENTITY_CONFLICT','conflicting media bytes held unchanged');
    receipt=result.receipt;totals.downloaded++;totals.bytes+=receipt.bytes;
   }
@@ -654,6 +677,8 @@ async function acquireSelection(rows,paths,handle,runId,budget,options,totals){
 }
 // Only positively classified handle-local failures may continue. Unknown errors,
 // browser loss, disk/byte/time limits and denial remain global fail-stops.
+// Per-file download window. Was 30 s; a large video through the CDP media bridge needs minutes. The job deadline (maxTimeMs) still caps it.
+const FILE_WINDOW_MS=180000;
 const HANDLE_LOCAL_ERRORS=new Set(['ACCESS_REQUIRED','FEED_COVERAGE_GAP','EMPTY_WINDOW','AMBIGUOUS_WINDOW','BAD_ITEM','DATE_POLICY','HANDLE_UNAVAILABLE','UNSUPPORTED_LISTING_FORMAT','EMPTY_MEDIA']);
 async function syncWindow(input,deps={}){
  const config=validate(input),root=await F.safeOutputRoot(config.output),resultFile=path.resolve(config.resultFile);
@@ -704,7 +729,7 @@ async function syncWindow(input,deps={}){
    // accepting basis - 'response-tuples' - so a consumer can see that this COMPLETE rests on the
    // decoded current response matching the rendered listing tuple for tuple. Request-generation
    // provenance is NOT an acceptance basis and no longer appears here.
-   complete={status:'COMPLETE',scope:'current-visible-posts',observedAt:observation.observedAt,observedCards:rows.length,dateAfter:spec.dateAfter,eligibility:spec.eligibility||'caller-selected',selectedCards:files.length,observations,coverage,renderBinding:observation.binding??null,files};
+   complete={status:'COMPLETE',scope:'current-visible-posts',observedAt:observation.observedAt,observedCards:rows.length,dateAfter:spec.dateAfter,eligibility:spec.eligibility||'caller-selected',selectedCards:files.length,observations,coverage,renderBinding:observation.binding??null,files,...(files.parked?.length?{parked:files.parked}:{})};
    }catch(e){
     // Local discovery failures may continue only after real close-boundary refusals have
     // been sampled and drained. Do not reset the shared cancellation controller.
@@ -712,7 +737,7 @@ async function syncWindow(input,deps={}){
      refusal=watchAcquisitionRefusal(page,budget,deadline);await refusal.check();
     }
     throw e;
-   }finally{try{await boundedBrowserCleanup(page.close());}finally{await refusal?.stop();}}
+   }finally{try{refusal?.teardown?.();await boundedBrowserCleanup(page.close());}finally{await refusal?.stop();}}
    budget.assert();
    if(Date.now()>=deadline)throw new F.ArchiveError('TIME_LIMIT','job deadline reached');
    writeHandle(result.handles,spec.handle,complete);
