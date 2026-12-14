@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.5 - 2026-12-14
+
+### Fixed
+
+- Listing response contract (`decodeListingResponse` in `src/index.js`): accept the optional tagged-users
+  list `tu` on `/api/posts` ROOT items (observed 2026-12-14 on every handle: a list of 1..15 records
+  `{id,u,pp[,fn][,iv]}`, never on carousel children). The live renderer (`app.75.js`) reads it only for the
+  "people tagged" popover, never for the media link, shortcode or date, so the tuple is unchanged. A
+  present `tu` must be a bounded array (<= 64) of plain objects with the keys id/u/pp (bounded
+  strings), an optional bounded string `fn` (absent on some users) and an optional boolean `iv`; `tu` on a carousel child or any other shape is still refused.
+- Regression tests: `test/listing-tu-tagged-2026-12-14.test.js`.
+
 ## 0.4.4 - 2026-12-03
 
 ### Fixed

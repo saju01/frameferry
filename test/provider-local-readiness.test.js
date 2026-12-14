@@ -38,6 +38,7 @@ async function fixture(t,mode){
     if(h==='middle'&&mode==='empty-media')return route.fulfill({status:200,headers:{'content-type':'image/jpeg','content-length':'0'},body:''});
     if(h==='middle'&&mode==='empty-octet')return route.fulfill({status:200,headers:{'content-type':'application/octet-stream','content-length':'0'},body:''});
     if(h==='middle'&&mode==='gif-media')return route.fulfill({status:200,contentType:'image/jpeg',body:Buffer.from('GIF89a'+'x'.repeat(40))});
+    if(h==='middle'&&mode==='too-large')return route.fulfill({status:200,contentType:'image/jpeg',body:Buffer.concat([Buffer.from([255,216,255,224]),Buffer.alloc(5000,1),Buffer.from([255,217])])});
     return route.fulfill({status:200,contentType:'image/jpeg',body:Buffer.from([255,216,255,224,1,2,3,4,255,217])});}
    if(u.pathname.startsWith('/api/')){
     const payload=posts(rec({code:'POST',media:'MEDIA'}));
@@ -56,7 +57,7 @@ async function fixture(t,mode){
    }});
   };}});
  },close:async()=>{}};
- const config={handles:['alpha','middle','zulu'].map(handle=>({handle,dateAfter:'2020-01-01'})),runId:'local-policy',output:path.join(root,'out'),resultFile:path.join(root,'result.json'),requestLedger:path.join(root,'ledger.json'),maxTimeMs:12000};
+ const config={handles:['alpha','middle','zulu'].map(handle=>({handle,dateAfter:'2020-01-01'})),runId:'local-policy',output:path.join(root,'out'),resultFile:path.join(root,'result.json'),requestLedger:path.join(root,'ledger.json'),maxTimeMs:12000,...(mode==='too-large'?{maxFileBytes:1024}:{})};
  return {config,calls,downloads,deps:{chromium:{launch:async()=>wrapper},readinessWaitMs:1700,dnsLookup:async()=>[{address:'93.184.216.34',family:4}]}};
 }
 for(const mode of ['notfound','unsupported'])test('attributed '+mode+' middle is local PARTIAL and healthy zulu still acquires',async t=>{
@@ -92,4 +93,13 @@ for(const mode of ['empty-octet','gif-media'])test('unrecognised bytes ('+mode+'
  assert.equal(result.stoppedGlobally,true);assert.equal(result.error.code,'BAD_SIGNATURE');assert.equal(result.error.scope,'global');
  assert.equal(result.handles.middle.error.scope,'global');assert.equal(result.handles.zulu.status,'NOT_COMPLETED');
  assert.deepEqual(f.downloads,['alpha','middle']);
+});
+
+test('TOO_LARGE is skipped per item: handle keeps going, item parked with identity, no file stored',async t=>{
+ const f=await fixture(t,'too-large');f.config.maxFileBytes=1024;
+ const result=await W.syncWindow(f.config,f.deps);
+ assert.equal(result.stoppedGlobally,false);assert.equal(result.handles.zulu.status,'COMPLETE');assert.equal(result.handles.alpha.status,'COMPLETE');
+ const m=result.handles.middle;assert.equal(m.status,'COMPLETE');assert.deepEqual(m.files,[]);
+ assert.equal(m.parked.length,1);assert.equal(m.parked[0].code,'TOO_LARGE');assert.match(m.parked[0].stableId,/^posts__/);assert.ok(m.parked[0].shortcode);
+ assert.deepEqual(f.downloads,['alpha','middle','zulu']);
 });

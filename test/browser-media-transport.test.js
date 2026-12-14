@@ -98,7 +98,7 @@ test('bounded BYOB pulls have no prefetch and ignore page-world fetch spoofing',
  assert.ok(pulls().every(c=>c.args.arguments[0].value===BRIDGE_BYTES));assert.equal(x.calls.filter(c=>c.method==='Runtime.releaseObject').length,1);
 });
 for(const [name,options,code] of [
- ['redirect',{redirect:true},'BROWSER_REDIRECT'],['401',{status:401},'PROVIDER_DENIED'],['403',{status:403},'PROVIDER_DENIED'],['429',{status:429},'PROVIDER_DENIED'],['HTML wall',{html:true},'PROVIDER_DENIED'],['oversize Content-Length',{declared:3000000},'TOO_LARGE'],['HTTP error',{status:500},'DISCOVERY_TRANSPORT'],
+ ['redirect',{redirect:true},'BROWSER_REDIRECT'],['401',{status:401},'PROVIDER_DENIED'],['403',{status:403},'PROVIDER_DENIED'],['429',{status:429},'PROVIDER_DENIED'],['HTML wall',{html:true},'PROVIDER_DENIED'],['HTTP error',{status:500},'DISCOVERY_TRANSPORT'],
 ])test(name+' stops syncWindow at the first file without a receipt or redirect hop',async t=>{
  const x=await setup(t,options),result=await syncWindow(x.config,x.deps);
  assert.notEqual(result.status,'COMPLETE');assert.equal(result.error.code,code);assert.equal(result.totals.downloaded,0);
@@ -192,13 +192,38 @@ test('unresponsive remote cleanup closes the owned page and fails within a bound
  assert.equal(outcome.code,'BROWSER_CLEANUP');assert.equal(x.page.isClosed(),true);assert.deepEqual(await fs.readdir(x.paths.mediaDir),[]);
 });
 
-test('byte refusal latches the shared stop before later page traffic',async t=>{
+test('per-item oversize (TOO_LARGE) is item-local: it does not latch the shared stop',async t=>{
  const x=await transport(t,{stall:true});await assert.rejects(x.download({maxBytes:1024}),{code:'TOO_LARGE'});
- const n=x.hits.length;await x.page.evaluate(()=>fetch('/api/late').catch(()=>{}));assert.equal(x.hits.length,n);assert.throws(()=>x.budget.assert(),{code:'TOO_LARGE'});
+ assert.doesNotThrow(()=>x.budget.assert());
 });
 
 test('owned context cleanup failure is persisted as non-success after acquisition',async t=>{
  const x=await setup(t),newContext=x.browser.newContext.bind(x.browser);
  x.browser.newContext=async options=>{const c=await newContext(options),close=c.close.bind(c);c.close=async()=>{await close();throw new F.ArchiveError('CLEANUP_TEST','synthetic context cleanup failure');};return c;};
  const result=await syncWindow(x.config,x.deps);assert.equal(result.status,'PARTIAL');assert.equal(result.stoppedGlobally,true);assert.equal(result.error.code,'BROWSER_CLEANUP');assert.equal(JSON.parse(await fs.readFile(x.config.resultFile)).status,'PARTIAL');
+});
+// 2026-12-05: a one-off in-page fetch exception must be retried for that item, not latch the job-wide stop.
+function failFetchCalls(x,n){
+ let left=n;const orig=x.context.newCDPSession;
+ x.context.newCDPSession=async p=>{const cdp=await orig(p),send=cdp.send.bind(cdp);cdp.send=async(m,a)=>{
+  if(m==='Runtime.callFunctionOn'&&String(a.functionDeclaration).includes('await fetch(')&&left>0){left--;return {result:{type:'object'},exceptionDetails:{text:'Uncaught (in promise)',exception:{description:'TypeError: Failed to fetch https://instacognito.com/media?id=first&token=SECRET'}}};}
+  return send(m,a);};return cdp;};
+}
+test('one transient in-page fetch exception is retried and the item succeeds without a global stop',async t=>{
+ const x=await transport(t);failFetchCalls(x,1);
+ const r=await x.download();assert.ok(r.receipt);
+ assert.doesNotThrow(()=>x.budget.assert());
+});
+test('persistent in-page fetch exception still latches the global BROWSER_TRANSPORT stop, with a redacted cause',async t=>{
+ const x=await transport(t);failFetchCalls(x,99);
+ await assert.rejects(x.download(),e=>{assert.equal(e.code,'BROWSER_TRANSPORT');assert.match(e.details.cause,/Failed to fetch/);assert.doesNotMatch(e.details.cause,/SECRET|instacognito/);return true;});
+ assert.throws(()=>x.budget.assert(),{code:'BROWSER_TRANSPORT'});
+ assert.deepEqual(await fs.readdir(x.paths.receiptDir).catch(()=>[]),[]);
+});
+
+test('oversize Content-Length is parked per item by syncWindow: no receipt, no file, no global stop',async t=>{
+ const x=await setup(t,{declared:3000000}),result=await syncWindow(x.config,x.deps);
+ assert.equal(result.stoppedGlobally,false);assert.equal(result.totals.downloaded,0);
+ const h=Object.values(result.handles)[0];assert.ok(h.parked.length>=1);assert.ok(h.parked.every(p=>p.code==='TOO_LARGE'&&p.shortcode&&p.stableId));assert.deepEqual(h.files,[]);
+ const paths=F.profilePaths(x.config.output,'example');assert.deepEqual(await fs.readdir(paths.mediaDir).catch(()=>[]),[]);assert.deepEqual(await fs.readdir(paths.receiptDir).catch(()=>[]),[]);
 });

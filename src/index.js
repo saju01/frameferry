@@ -1764,10 +1764,29 @@ const LISTING_ROOT_KEYS = new Set(['p', 'pc', 'x']);
 const LISTING_ITEM_REQUIRED = ['iu', 'hu', 'lc', 'cc', 'pd', 'c', 'id', 'co'];
 // 2026-12-01: `pu` is the live renderer's optional preview image (app.62.js St(...,o.pu) only feeds
 // the <img> thumbnail, never the data-src/download identity). Admitted as a bounded optional string.
-const LISTING_ITEM_OPTIONAL = new Set(['vu', 'vhu', 'vc', 'om', 'pu']);
-const LISTING_DECODER_LIMITS = { maxRecords: 512, maxChildren: 64, maxTuples: 4096, maxStringLength: 8192, maxTextLength: 4194304 };
+const LISTING_ITEM_OPTIONAL = new Set(['vu', 'vhu', 'vc', 'om', 'pu', 'tu']);
+const LISTING_DECODER_LIMITS = { maxRecords: 512, maxChildren: 64, maxTuples: 4096, maxStringLength: 8192, maxTextLength: 4194304, maxTagged: 64 };
 // Code-point reversal, so a locator is reversed exactly as the page's own renderer reverses it.
 function reverseLocator(value) { return [...value].reverse().join(''); }
+// 2026-12-14: optional `tu` on /api/posts ROOT items (observed on every handle, 1..15 records, never on a
+// carousel child). It is the tagged-users list: the live renderer (`app.75.js`) reads it only to build the
+// "people tagged in this post" popover and never for the media link, shortcode or date, so no tuple field
+// changes. Anything outside the observed shape is still refused: a bounded array of plain objects whose
+// keys are id/u/pp (bounded strings, required), an optional bounded string `fn` (absent on some users) and an optional boolean `iv`.
+const LISTING_TAGGED_KEYS = new Set(['id', 'u', 'fn', 'pp', 'iv']);
+function validTaggedUsers(tu, bound) {
+  if (!Array.isArray(tu) || tu.length > bound.maxTagged) return false;
+  for (const rec of tu) {
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return false;
+    for (const key of Object.keys(rec)) if (!LISTING_TAGGED_KEYS.has(key)) return false;
+    for (const key of ['id', 'u', 'pp']) {
+      if (typeof rec[key] !== 'string' || rec[key].length > bound.maxStringLength) return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(rec, 'fn') && (typeof rec.fn !== 'string' || rec.fn.length > bound.maxStringLength)) return false;
+    if (Object.prototype.hasOwnProperty.call(rec, 'iv') && typeof rec.iv !== 'boolean') return false;
+  }
+  return true;
+}
 function decodeListingResponse(text, limits = {}) {
   const bound = { ...LISTING_DECODER_LIMITS, ...limits };
   // Diagnostics for an unsupported grammar: at most 8 key NAMES (short, [A-Za-z0-9_]) with the JS type of
@@ -1820,6 +1839,9 @@ function decodeListingResponse(text, limits = {}) {
     if (Object.prototype.hasOwnProperty.call(item, 'vc')) {
       if (typeof item.vc !== 'string') { probeFields = { where: isChild ? 'child' : 'item', keys: keyInfo(item), bad: 'vc' }; return 'unknown-listing-field'; }
       if (item.vc.length > bound.maxStringLength) return 'listing-exceeds-decoder-bound';
+    }
+    if (Object.prototype.hasOwnProperty.call(item, 'tu') && (isChild || !validTaggedUsers(item.tu, bound))) {
+      probeFields = { where: isChild ? 'child' : 'item', keys: keyInfo(item), bad: 'tu' }; return 'unknown-listing-field';
     }
     const hasVu = Object.prototype.hasOwnProperty.call(item, 'vu');
     const hasVhu = Object.prototype.hasOwnProperty.call(item, 'vhu');
